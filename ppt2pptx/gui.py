@@ -160,6 +160,26 @@ class App(tk.Tk):
                 err = payload
                 if isinstance(err, downloader_cancelled()):
                     self._set_status("Engine download cancelled.")
+                elif isinstance(err, engine.SofficeNotFound):
+                    self._set_converting(False)
+                    if messagebox.askyesno(
+                        "Locate the engine",
+                        "The engine files were installed somewhere the app could not find.\n\n"
+                        "Browse for soffice.exe?\n"
+                        "(usually inside LibreOfficePortable\\App\\LibreOffice\\program)",
+                    ):
+                        p = filedialog.askopenfilename(
+                            title="Locate soffice.exe",
+                            filetypes=[("soffice.exe", "soffice.exe"), ("All files", "*")],
+                        )
+                        if p:
+                            try:
+                                eng = engine.register_manual_soffice(p)
+                                self._set_status(f"Conversion engine ready ({eng.source}): {eng.version()}")
+                                on_ready(eng)
+                            except Exception as e:
+                                messagebox.showerror("Engine setup failed", str(e))
+                    return
                 else:
                     self._set_status("Engine setup failed.")
                     messagebox.showerror(

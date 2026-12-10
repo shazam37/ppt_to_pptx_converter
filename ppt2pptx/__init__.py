@@ -1,4 +1,4 @@
 """ppt2pptx — batch convert legacy .ppt files to .pptx with zero installation."""
 
-__version__ = "1.2.2"
+__version__ = "1.2.3"
 APP_NAME = "ppt2pptx"

@@ -46,6 +46,10 @@ class EngineError(Exception):
     pass
 
 
+class SofficeNotFound(EngineError):
+    """Raised when the engine unpacked but soffice could not be located."""
+
+
 class Engine:
     def __init__(self, soffice_path: str, source: str):
         self.soffice_path = soffice_path
@@ -217,6 +221,17 @@ def reset_engine() -> None:
         shutil.rmtree(ed, ignore_errors=True)
 
 
+def register_manual_soffice(soffice_path: str) -> Engine:
+    """Use a user-located soffice.exe (e.g. from the unpacked portable folder)."""
+    p = os.path.abspath(soffice_path)
+    if not os.path.exists(p):
+        raise EngineError(f"File not found: {p}")
+    if not _smoke_test(p):
+        raise EngineError(f"That file is not a working LibreOffice executable: {p}")
+    _write_marker(p)
+    return Engine(p, "app")
+
+
 def _report(progress_cb, stage: str, done: float, total: float, detail: str = "") -> None:
     if progress_cb:
         try:
@@ -372,29 +387,30 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
         raise downloader.DownloadCancelled()
 
     _report(progress_cb, "extract", 0.0, 0.0, "Installing engine (extracting ~1.5 GB)…")
-    _run_paf_installer(paf_path, stage, progress_cb, cancel_event)
+    watch_roots = [stage, paths.temp_dir()]
+    _run_paf_installer(paf_path, stage, progress_cb, cancel_event, watch_roots=watch_roots)
     try:
         os.remove(paf_path)
     except OSError:
         pass
 
-    # The installer appends its own folder name to /DESTINATION, so search.
-    known = os.path.join(stage, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
-    soffice = known if os.path.exists(known) else None
-    deadline = time.time() + 120
-    while not soffice and time.time() < deadline:
-        soffice = _find_first(stage, ["soffice.exe"])
-        if soffice:
-            break
-        if _cancelled(cancel_event):
-            raise downloader.DownloadCancelled()
-        time.sleep(2)
+    soffice = _locate_installed_soffice(watch_roots + [ed])
     if not soffice:
-        raise EngineError("LibreOffice Portable was unpacked but soffice.exe was not found.")
+        raise SofficeNotFound(
+            "LibreOffice Portable was unpacked but soffice.exe was not found in the "
+            "app data folder. It may have been installed elsewhere via the setup "
+            "window — you can point the app to it manually."
+        )
     return soffice
 
 
-def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event=None) -> None:
+def _run_paf_installer(
+    paf_path: str,
+    stage: str,
+    progress_cb=None,
+    cancel_event=None,
+    watch_roots: list[str] | None = None,
+) -> None:
     """Run the PortableApps (NSIS) installer and wait for it to finish.
 
     With /S the installer runs in 'auto' mode: a window may appear and
@@ -405,11 +421,10 @@ def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event
     """
     flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     proc = subprocess.Popen([paf_path, f"/DESTINATION={stage}", "/S"], creationflags=flags)
-    known = os.path.join(stage, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
+    roots = watch_roots or [stage]
     start = time.time()
     last_size = -1
     last_growth = start
-    hinted = False
     ticks = 0
     while True:
         time.sleep(2)
@@ -421,18 +436,16 @@ def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event
             break
         ticks += 1
         if ticks % 5 == 0:  # every ~10 s
-            size = _dir_size(stage)
+            size = sum(_dir_size(r) for r in roots)
             if size > last_size:
                 last_size = size
                 last_growth = time.time()
-                hinted = False
             now = time.time()
             elapsed = int(now - start)
             mins, secs = divmod(elapsed, 60)
             detail = f"Installing engine… {size // (1 << 20)} MB extracted ({mins}m {secs:02d}s elapsed)"
             if now - last_growth > 60:
                 detail += " — if a setup window is open, please complete it"
-                hinted = True
             _report(progress_cb, "extract", size, 1.6 * (1 << 30), detail)
         if time.time() - start > 45 * 60:
             proc.kill()
@@ -446,6 +459,71 @@ def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event
             f"The engine installer was closed before finishing (code {proc.returncode}). "
             "Use Tools → Remove downloaded engine and try again."
         )
+
+
+def _locate_installed_soffice(roots: list[str]) -> str | None:
+    """Find soffice.exe after the PortableApps install, wherever it landed.
+
+    1. The standard destination (<root>/LibreOfficePortable/App/LibreOffice/program).
+    2. A recursive search of the app data folders.
+    3. The default 'PortableApps' folders on existing drive roots.
+    The installed LibreOfficePortable folder is relocated into the engine
+    directory so the marker always points inside our data area.
+    """
+    import glob as _glob
+    import string as _string
+
+    for root in roots:
+        known = os.path.join(root, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
+        if os.path.exists(known):
+            return _normalize_installed(known)
+    for root in roots:
+        if os.path.isdir(root):
+            for dirpath, _dirs, files in os.walk(root):
+                if "soffice.exe" in files:
+                    return _normalize_installed(os.path.join(dirpath, "soffice.exe"))
+    # Default 'PortableApps' locations (e.g. C:\\PortableApps if the user accepted it)
+    for letter in _string.ascii_uppercase:
+        drv = f"{letter}:\\"
+        if not os.path.exists(drv):
+            continue
+        for pat in (
+            os.path.join(drv, "PortableApps", "*", "App", "LibreOffice", "program", "soffice.exe"),
+            os.path.join(drv, "PortableApps", "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe"),
+        ):
+            for hit in sorted(_glob.glob(pat)):
+                return hit  # outside our data dir; use as-is, do not move
+    return None
+
+
+def _portable_root(soffice_path: str) -> str | None:
+    """Given .../LibreOfficePortable/App/LibreOffice/program/soffice.exe, return the
+    LibreOfficePortable folder, or None if the layout is unexpected."""
+    d = os.path.dirname(soffice_path)
+    for _ in range(8):
+        parent = os.path.dirname(d)
+        if os.path.basename(d) == "LibreOffice" and os.path.basename(parent) == "App":
+            root = os.path.dirname(parent)
+            return root
+        d = parent
+    return None
+
+
+def _normalize_installed(soffice_path: str) -> str:
+    """Move an installed LibreOfficePortable folder into the engine dir (rename on
+    the same volume, so effectively instant)."""
+    root = _portable_root(soffice_path)
+    target_root = os.path.join(paths.engine_dir(), "LibreOfficePortable")
+    if not root or os.path.abspath(root) == os.path.abspath(target_root):
+        return soffice_path
+    if os.path.exists(target_root):
+        shutil.rmtree(target_root, ignore_errors=True)
+    try:
+        shutil.move(root, target_root)
+        rel = os.path.relpath(soffice_path, root)
+        return os.path.join(target_root, rel)
+    except OSError:
+        return soffice_path  # cross-device or locked; use it where it is
 
 
 def _dir_size(root: str) -> int:

@@ -47,12 +47,22 @@ def _run_cli(args) -> int:
                 pct = int(d / t * 100)
                 if pct >= last_pct["v"] + 5:
                     last_pct["v"] = pct
-                    print(f"\r  {detail} {pct:3d}% ({d / (1 << 20):.0f} MB)", end="", flush=True)
+                    print(f"\r  {detail} {pct:3d}%", end="", flush=True)
             else:
                 print(f"\r  {detail}        ", end="", flush=True)
 
-        eng = engine.ensure_engine(progress_cb=cli_progress)
-        print()
+        try:
+            eng = engine.ensure_engine(progress_cb=cli_progress)
+            print()
+        except engine.EngineError as e:
+            print(f"\nEngine setup failed: {e}", file=sys.stderr)
+            if isinstance(e, engine.SofficeNotFound):
+                print(
+                    "If you know where it was installed, set PPT2PPTX_SOFFICE to the\n"
+                    "full path of soffice.exe and run the command again.",
+                    file=sys.stderr,
+                )
+            return 2
     print(f"Engine ({eng.source}): {eng.version()}")
 
     try:
