@@ -110,18 +110,38 @@ class App(tk.Tk):
         threading.Thread(target=run, daemon=True).start()
 
     def _check_engine_async(self):
+        def target():
+            eng = engine.get_engine()
+            if eng is not None and eng.source == "app":
+                # A previously downloaded engine may have been damaged after
+                # installation (files exist but content is bad) — verify with
+                # a real conversion so a broken engine is never handed over.
+                if engine.validate_engine(eng.soffice_path):
+                    return eng
+                return None  # damaged; caller resets below
+            return eng
+
         def on_done(status, payload):
             if status == "ok":
                 eng = payload
-                self._set_status(f"Conversion engine ready ({eng.source}): {eng.version()}")
-                self.convert_btn.configure(state="normal")
+                if eng is None:
+                    if os.environ.get("PPT2PPTX_SOFFICE"):
+                        self._set_status("PPT2PPTX_SOFFICE override set, but the engine failed its conversion check.")
+                    else:
+                        engine.reset_engine()
+                        self._set_status(
+                            "The previously downloaded engine is damaged — "
+                            "a fresh engine will be downloaded on the next conversion."
+                        )
+                else:
+                    self._set_status(f"Conversion engine ready ({eng.source}): {eng.version()}")
+                    self.convert_btn.configure(state="normal")
             else:
-                # ensure_engine will run automatically when converting
                 self._set_status(
                     "No LibreOffice engine found yet — it will be downloaded automatically on first conversion."
                 )
 
-        self._engine_thread(engine.get_engine, on_done=on_done)
+        self._engine_thread(target, on_done=on_done)
 
     def _ensure_engine_with_progress(self, on_ready, skip_system: bool = False):
         """Provision the engine, showing a progress window, then call on_ready(engine)."""
