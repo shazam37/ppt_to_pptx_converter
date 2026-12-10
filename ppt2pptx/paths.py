@@ -1,6 +1,7 @@
 """Filesystem locations used by ppt2pptx."""
 
 import os
+import shutil
 import sys
 import tempfile
 
@@ -49,3 +50,40 @@ def as_file_url(path: str) -> str:
 def short_tempdir(prefix: str) -> str:
     """A fresh temporary directory inside our scratch space (short paths matter on Windows)."""
     return tempfile.mkdtemp(prefix=prefix, dir=temp_dir())
+
+
+# ---------------------------------------------------------------------------
+# safety: the app must only ever delete things inside its own data area
+# ---------------------------------------------------------------------------
+
+def is_owned_path(path: str) -> bool:
+    """True when `path` is the ppt2pptx data area itself or inside it."""
+    real = os.path.realpath(os.path.abspath(path))
+    for base in (app_data_dir(), os.environ.get("PPT2PPTX_DATA_DIR") or ""):
+        if not base:
+            continue
+        b = os.path.realpath(os.path.abspath(base))
+        if real == b or real.startswith(b.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def rmtree_owned(path: str) -> None:
+    """Delete a directory tree, refusing anything outside the ppt2pptx data area."""
+    if not is_owned_path(path):
+        raise PermissionError(
+            f"ppt2pptx refuses to delete paths outside its own data area: {path}"
+        )
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def remove_owned(path: str) -> None:
+    """Delete a single file, refusing anything outside the ppt2pptx data area."""
+    if not is_owned_path(path):
+        raise PermissionError(
+            f"ppt2pptx refuses to delete paths outside its own data area: {path}"
+        )
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass

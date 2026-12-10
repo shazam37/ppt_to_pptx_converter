@@ -102,6 +102,30 @@ needs to be installed on the target machine.
 > Note: Linux builds embed the build machine's glibc; building on an older LTS
 > (e.g. Ubuntu 22.04) maximises compatibility.
 
+## Safety & privacy
+
+The app is deliberately scoped to its own functionality and nothing else:
+
+* **Writes** go to only two places:
+  * its own data folder (`%LOCALAPPDATA%\ppt2pptx` on Windows,
+    `~/.local/share/ppt2pptx` on Linux/macOS) — the engine download, unpacked
+    engine, and temporary conversion profiles;
+  * the **output folder you choose** — only the new `.pptx` files (and, with
+    "Overwrite" enabled, replacing an existing `.pptx` of the same name).
+* **Deletes** only things inside its own data folder. Every cleanup
+  (downloads, temp profiles, the engine itself) is routed through a guard that
+  refuses to delete any path outside the data folder — a bug cannot make it
+  touch your documents, system files, or other applications' data.
+* **Your input `.ppt` files are only read**, never modified, moved or deleted.
+* **No telemetry, no analytics.** The only network activity is downloading the
+  LibreOffice engine over HTTPS from official LibreOffice mirrors
+  (documentfoundation.org and well-known TDF mirrors) — one time, unless you
+  ask it to update.
+* **Subprocesses** are limited to: the LibreOffice converter (reads your inputs,
+  writes to the chosen output folder), the PortableApps installer for the engine
+  unpack, `hdiutil` for mounting the engine image on macOS, and terminating its
+  own soffice child processes when you cancel. No shell interpreters are used.
+
 ## Notes on fidelity
 
 Conversion quality for .ppt → .pptx is very good overall; complex legacy effects

@@ -121,7 +121,7 @@ def _run_soffice_chunk(
         _kill(proc)
         raise ConvertError(f"Conversion timed out after {SOFFICE_TIMEOUT_PER_FILE * len(files) // 60} minutes.")
     finally:
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        paths.rmtree_owned(profile_dir)
         if cancel_event is not None and cancel_event.is_set() and proc.poll() is None:
             _kill(proc)
 
@@ -223,10 +223,7 @@ def convert_batch(
         if staging.get(f):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.move(produced, target)
-            try:
-                os.rmdir(staging[f])
-            except OSError:
-                shutil.rmtree(staging[f], ignore_errors=True)
+            paths.rmtree_owned(staging[f])
         report(f, i, "done")
         return {"file": f, "status": "done", "output": target, "detail": ""}
 
@@ -266,7 +263,7 @@ def _sweep_stale_tempdirs() -> None:
         p = os.path.join(t, name)
         try:
             if now - os.path.getmtime(p) > 600:
-                shutil.rmtree(p, ignore_errors=True)
+                paths.rmtree_owned(p)
         except OSError:
             pass
 

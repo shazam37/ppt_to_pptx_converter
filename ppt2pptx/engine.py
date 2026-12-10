@@ -116,7 +116,7 @@ def _smoke_test(soffice_path: str) -> bool:
         ok = False
     finally:
         if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+            paths.rmtree_owned(tmp)
     _validation_cache[key] = ok
     return ok
 
@@ -218,7 +218,7 @@ def reset_engine() -> None:
         return
     ed = paths.engine_dir()
     if os.path.exists(ed):
-        shutil.rmtree(ed, ignore_errors=True)
+        paths.rmtree_owned(ed)
 
 
 def register_manual_soffice(soffice_path: str) -> Engine:
@@ -275,7 +275,7 @@ def _provision_linux(progress_cb=None, cancel_event=None) -> str:
     _report(progress_cb, "extract", 0.0, 1.0, "Unpacking engine…")
     extract_dir = os.path.join(ed, "lo")
     if os.path.exists(extract_dir):
-        shutil.rmtree(extract_dir, ignore_errors=True)
+        paths.rmtree_owned(extract_dir)
     os.makedirs(extract_dir, exist_ok=True)
     subprocess.run(
         [appimage, "--appimage-extract"],
@@ -285,7 +285,7 @@ def _provision_linux(progress_cb=None, cancel_event=None) -> str:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    os.remove(appimage)  # keep only the extracted tree
+    paths.remove_owned(appimage)  # keep only the extracted tree
 
     # The extracted tree is <extract_dir>/squashfs-root/...
     soffice = _find_first(
@@ -333,7 +333,7 @@ def _provision_darwin(progress_cb=None, cancel_event=None) -> str:
     _report(progress_cb, "extract", 0.0, 0.0, "Copying LibreOffice.app…")
     app_dst = os.path.join(ed, "LibreOffice.app")
     if os.path.exists(app_dst):
-        shutil.rmtree(app_dst, ignore_errors=True)
+        paths.rmtree_owned(app_dst)
     mount = paths.short_tempdir("lo-dmg-")
     try:
         subprocess.run(
@@ -349,11 +349,8 @@ def _provision_darwin(progress_cb=None, cancel_event=None) -> str:
         shutil.copytree(app_src, app_dst, symlinks=True)
     finally:
         subprocess.run(["hdiutil", "detach", mount, "-force"], capture_output=True, timeout=120)
-        shutil.rmtree(mount, ignore_errors=True)
-        try:
-            os.remove(dmg_path)
-        except OSError:
-            pass
+        paths.rmtree_owned(mount)
+        paths.remove_owned(dmg_path)
 
     soffice = os.path.join(app_dst, "Contents", "MacOS", "soffice")
     if not os.path.exists(soffice):
@@ -389,10 +386,7 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
     _report(progress_cb, "extract", 0.0, 0.0, "Installing engine (extracting ~1.5 GB)…")
     watch_roots = [stage, paths.temp_dir()]
     _run_paf_installer(paf_path, stage, progress_cb, cancel_event, watch_roots=watch_roots)
-    try:
-        os.remove(paf_path)
-    except OSError:
-        pass
+    paths.remove_owned(paf_path)
 
     soffice = _locate_installed_soffice(watch_roots + [ed])
     if not soffice:
@@ -517,7 +511,7 @@ def _normalize_installed(soffice_path: str) -> str:
     if not root or os.path.abspath(root) == os.path.abspath(target_root):
         return soffice_path
     if os.path.exists(target_root):
-        shutil.rmtree(target_root, ignore_errors=True)
+        paths.rmtree_owned(target_root)
     try:
         shutil.move(root, target_root)
         rel = os.path.relpath(soffice_path, root)
