@@ -371,19 +371,18 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
     if _cancelled(cancel_event):
         raise downloader.DownloadCancelled()
 
-    _report(progress_cb, "extract", 0.0, 1.0, "Unpacking engine…")
-    subprocess.run(
-        [paf_path, "/S", f"/DESTINATION={stage}"],
-        timeout=INSTALL_TIMEOUT,
-        check=False,
-        creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-    )
-    os.remove(paf_path)
+    _report(progress_cb, "extract", 0.0, 0.0, "Installing engine (extracting ~1.5 GB)…")
+    _run_paf_installer(paf_path, stage, progress_cb, cancel_event)
+    try:
+        os.remove(paf_path)
+    except OSError:
+        pass
 
     # The installer appends its own folder name to /DESTINATION, so search.
+    known = os.path.join(stage, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
+    soffice = known if os.path.exists(known) else None
     deadline = time.time() + 120
-    soffice = None
-    while time.time() < deadline:
+    while not soffice and time.time() < deadline:
         soffice = _find_first(stage, ["soffice.exe"])
         if soffice:
             break
@@ -393,6 +392,68 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
     if not soffice:
         raise EngineError("LibreOffice Portable was unpacked but soffice.exe was not found.")
     return soffice
+
+
+def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event=None) -> None:
+    """Run the PortableApps (NSIS) installer silently with live progress.
+
+    NSIS expects the silent flag as the LAST argument. While the installer
+    runs we watch the destination folder so the user sees MB extracted and
+    elapsed time, and we abort with a clear error if nothing progresses.
+    """
+    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    proc = subprocess.Popen([paf_path, f"/DESTINATION={stage}", "/S"], creationflags=flags)
+    known = os.path.join(stage, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
+    start = time.time()
+    samples: list[tuple[float, int]] = []
+    ticks = 0
+    while True:
+        time.sleep(2)
+        if _cancelled(cancel_event):
+            proc.kill()
+            raise downloader.DownloadCancelled()
+        rc = proc.poll()
+        if rc is not None:
+            break
+        ticks += 1
+        if ticks % 5 == 0:  # every ~10 s
+            size = _dir_size(stage)
+            elapsed = int(time.time() - start)
+            mins, secs = divmod(elapsed, 60)
+            _report(
+                progress_cb,
+                "extract",
+                size,
+                1.6 * (1 << 30),
+                f"Installing engine… {size // (1 << 20)} MB extracted ({mins}m {secs:02d}s elapsed)",
+            )
+            samples.append((time.time(), size))
+            if len(samples) >= 4:
+                t0, s0 = samples[-4]
+                if size == s0:
+                    proc.kill()
+                    raise EngineError(
+                        "The engine installer made no progress for over 30 seconds. "
+                        "This is usually antivirus interference. "
+                        "Use Tools → Remove downloaded engine and try again "
+                        "(optionally pausing the antivirus during the unpack)."
+                    )
+        if time.time() - start > 45 * 60:
+            proc.kill()
+            raise EngineError("Engine installation timed out after 45 minutes.")
+    if proc.returncode != 0:
+        raise EngineError(f"The engine installer exited with code {proc.returncode}.")
+
+
+def _dir_size(root: str) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, f))
+            except OSError:
+                pass
+    return total
 
 
 def _find_first(root: str, rel_candidates: list[str]) -> str | None:

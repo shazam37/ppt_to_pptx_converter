@@ -39,7 +39,20 @@ def _run_cli(args) -> int:
     eng = engine.get_engine()
     if not eng:
         print("First run: downloading the LibreOffice engine (one-time)…")
-        eng = engine.ensure_engine()
+
+        last_pct = {"v": -1}
+
+        def cli_progress(stage, d, t, detail):
+            if stage == "download" and t:
+                pct = int(d / t * 100)
+                if pct >= last_pct["v"] + 5:
+                    last_pct["v"] = pct
+                    print(f"\r  {detail} {pct:3d}% ({d / (1 << 20):.0f} MB)", end="", flush=True)
+            else:
+                print(f"\r  {detail}        ", end="", flush=True)
+
+        eng = engine.ensure_engine(progress_cb=cli_progress)
+        print()
     print(f"Engine ({eng.source}): {eng.version()}")
 
     try:
