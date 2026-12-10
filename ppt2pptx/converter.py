@@ -107,7 +107,7 @@ def _run_soffice_chunk(
     outdir: str,
     cancel_event: threading.Event | None,
 ) -> None:
-    profile_dir = paths.short_tempdir("lo-profile-")
+    profile_dir = paths.get_short_path(paths.short_tempdir("lo-profile-"))
     cmd = [soffice_path, _user_install_arg(profile_dir), *BASE_ARGS, "--outdir", outdir, *files]
     proc = subprocess.Popen(
         cmd,

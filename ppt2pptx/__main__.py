@@ -100,6 +100,28 @@ def _run_cli(args) -> int:
             print("Cancelled.", file=sys.stderr)
             return 130
         failed = [r for r in results if r["status"] == "failed"]
+    elif failed and eng.source == "app" and not engine.validate_engine(eng.soffice_path):
+        print(
+            f"{len(failed)} file(s) failed and the built-in engine appears damaged "
+            "(often antivirus interference). Re-downloading a fresh engine and retrying…",
+            file=sys.stderr,
+        )
+        engine.reset_engine()
+        eng = engine.ensure_engine(skip_system=True)
+        print(f"Engine ({eng.source}): {eng.version()}")
+        try:
+            results = converter.convert_batch(
+                [r["file"] for r in failed],
+                outdir,
+                eng,
+                progress_cb=progress_cb,
+                workers=args.workers,
+                overwrite=True,
+            )
+        except converter.Cancelled:
+            print("Cancelled.", file=sys.stderr)
+            return 130
+        failed = [r for r in results if r["status"] == "failed"]
     done = sum(1 for r in results if r["status"] == "done")
     print(f"Done: {done} converted, {len(failed)} failed.")
     return 1 if failed else 0

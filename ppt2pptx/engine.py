@@ -68,6 +68,64 @@ class Engine:
             return "?"
 
 
+_validation_cache: dict[str, bool] = {}
+
+# Files every LibreOffice program directory must contain. Their absence means
+# the installation is partial/damaged (e.g. antivirus quarantined files) and
+# soffice will fail with misleading errors like 'bootstrap.ini is corrupt'.
+_ENGINE_ESSENTIALS = ("bootstrap.ini", "fundamental.ini", "soffice.bin", "version.ini")
+
+
+# Essential file pairs per LibreOffice program dir: .ini (Windows/macOS/portable)
+# and .rc (Linux distro builds).
+_ENGINE_ESSENTIAL_PAIRS = (
+    ("bootstrap.ini", "bootstraprc"),
+    ("fundamental.ini", "fundamentalrc"),
+    ("soffice.bin", "soffice.bin"),
+    ("version.ini", "versionrc"),
+)
+
+
+def _prog_dir_complete(prog: str) -> bool:
+    return all(
+        any(os.path.exists(os.path.join(prog, name)) for name in pair)
+        for pair in _ENGINE_ESSENTIAL_PAIRS
+    )
+
+
+def _engine_complete(soffice_path: str) -> bool:
+    """Cheap structural check: the (real) program dir contains the essentials."""
+    prog = os.path.dirname(os.path.abspath(soffice_path))
+    if _prog_dir_complete(prog):
+        return True
+    # Resolve symlinks (e.g. /usr/bin/soffice -> /usr/lib(64)/libreoffice/program/soffice)
+    realprog = os.path.dirname(os.path.realpath(os.path.abspath(soffice_path)))
+    if realprog != prog and _prog_dir_complete(realprog):
+        return True
+    if sys.platform.startswith("win"):
+        return False
+    # POSIX wrapper scripts (a plain shell script, not a symlink) keep their
+    # program dir elsewhere — probe the standard install locations.
+    import glob as _g
+
+    patterns = [
+        "/usr/lib/libreoffice/program",
+        "/usr/lib64/libreoffice/program",
+        "/opt/libreoffice*/program",
+        "/snap/libreoffice/current/usr/lib/libreoffice/program",
+    ]
+    for pat in patterns:
+        for d in sorted(_g.glob(pat)):
+            if _prog_dir_complete(d):
+                return True
+    return False
+
+
+def validate_engine(soffice_path: str) -> bool:
+    """Public wrapper: is this engine complete AND able to convert for real?"""
+    return _smoke_test(soffice_path)
+
+
 def _smoke_test(soffice_path: str) -> bool:
     """Check that an engine binary actually converts.
 
@@ -81,6 +139,9 @@ def _smoke_test(soffice_path: str) -> bool:
     key = os.path.normcase(os.path.abspath(soffice_path))
     if key in _validation_cache:
         return _validation_cache[key]
+    if not _engine_complete(soffice_path):
+        _validation_cache[key] = False
+        return False
     ok = False
     tmp = None
     try:
@@ -119,9 +180,6 @@ def _smoke_test(soffice_path: str) -> bool:
             paths.rmtree_owned(tmp)
     _validation_cache[key] = ok
     return ok
-
-
-_validation_cache: dict[str, bool] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +241,20 @@ def get_engine(skip_system: bool = False) -> Engine | None:
         return Engine(override, "override")
     app = find_app_engine()
     if app:
-        return Engine(app, "app")
+        if _engine_complete(app):
+            return Engine(app, "app")
+        # The engine on disk is partial/damaged (e.g. antivirus quarantined
+        # files) — forget it so a fresh one gets provisioned.
+        try:
+            os.remove(_marker_path())
+        except OSError:
+            pass
+        engine_dir = paths.engine_dir()
+        if os.path.exists(engine_dir):
+            paths.rmtree_owned(os.path.join(engine_dir, "LibreOfficePortable"))
+            paths.rmtree_owned(os.path.join(engine_dir, "LibreOffice.app"))
+            paths.rmtree_owned(os.path.join(engine_dir, "lo"))
+            paths.rmtree_owned(os.path.join(engine_dir, "stage"))
     if not skip_system:
         syslo = find_system_soffice()
         if syslo and _smoke_test(syslo):
@@ -206,8 +277,15 @@ def ensure_engine(progress_cb=None, cancel_event=None, skip_system: bool = False
         soffice = _provision_darwin(progress_cb, cancel_event)
     else:
         soffice = _provision_linux(progress_cb, cancel_event)
+    if not _engine_complete(soffice):
+        raise EngineError(
+            "The engine unpacked incompletely — essential LibreOffice files are missing. "
+            "This is usually antivirus interference or a disk problem. "
+            "Use Tools → Remove downloaded engine and try again, ideally with an "
+            "antivirus exclusion for ppt2pptx's data folder."
+        )
     if not _smoke_test(soffice):
-        raise EngineError("The engine was unpacked but failed its startup check.")
+        raise EngineError("The engine was unpacked but failed its conversion check.")
     _write_marker(soffice)
     return Engine(soffice, "app")
 
@@ -216,6 +294,7 @@ def reset_engine() -> None:
     """Delete the app-provisioned engine (e.g. to force a re-download/update)."""
     if os.environ.get("PPT2PPTX_SOFFICE"):
         return
+    _validation_cache.clear()
     ed = paths.engine_dir()
     if os.path.exists(ed):
         paths.rmtree_owned(ed)
@@ -361,6 +440,12 @@ def _provision_darwin(progress_cb=None, cancel_event=None) -> str:
 def _provision_windows(progress_cb=None, cancel_event=None) -> str:
     ed = paths.engine_dir()
     stage = os.path.join(ed, "stage")
+    # A clean stage: leftover partial trees from earlier killed installs would
+    # otherwise be picked up by the post-install search.
+    for stale in ("stage", "LibreOfficePortable", "LibreOffice.app", "lo"):
+        p = os.path.join(ed, stale)
+        if os.path.exists(p):
+            paths.rmtree_owned(p)
     os.makedirs(stage, exist_ok=True)
 
     paf_path = None

@@ -52,6 +52,29 @@ def short_tempdir(prefix: str) -> str:
     return tempfile.mkdtemp(prefix=prefix, dir=temp_dir())
 
 
+def get_short_path(path: str) -> str:
+    """Windows: the 8.3 short form of `path` (no spaces), unchanged if unavailable.
+
+    Some LibreOffice operations are sensitive to spaces in the paths we pass
+    it; where the volume supports short names this sidesteps the issue.
+    """
+    if not sys.platform.startswith("win"):
+        return path
+    try:
+        import ctypes
+
+        get_short = ctypes.windll.kernel32.GetShortPathNameW
+        n = get_short(path, None, 0)
+        if n:
+            buf = ctypes.create_unicode_buffer(n)
+            get_short(path, buf, n)
+            if buf.value:
+                return buf.value
+    except Exception:
+        pass
+    return path
+
+
 # ---------------------------------------------------------------------------
 # safety: the app must only ever delete things inside its own data area
 # ---------------------------------------------------------------------------

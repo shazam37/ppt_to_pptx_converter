@@ -306,8 +306,9 @@ class App(tk.Tk):
             self._log(summary)
             self._set_status(summary)
 
-            # A broken system LibreOffice is the most common cause of total
-            # failure; offer the self-contained portable engine as a way out.
+            # A broken engine is the most common cause of total failure.
+            # System engine: offer the portable one. App engine: re-validate;
+            # if it got damaged after install, offer a fresh download.
             if failed_files and eng.source == "system":
                 self._set_converting(False)
                 if messagebox.askyesno(
@@ -320,6 +321,29 @@ class App(tk.Tk):
                         skip_system=True,
                         on_ready=lambda e: self._run_batch(failed_files, outdir, eng=e),
                     )
+                return
+            if failed_files and eng.source == "app":
+                def validate():
+                    return engine.validate_engine(eng.soffice_path)
+
+                def on_validated(status, still_ok):
+                    if status == "ok" and not still_ok:
+                        self._set_converting(False)
+                        if messagebox.askyesno(
+                            "Damaged engine",
+                            "The built-in engine appears damaged after installation\n"
+                            "(this is often antivirus interference).\n\n"
+                            "Delete it, re-download a fresh engine and retry?",
+                        ):
+                            engine.reset_engine()
+                            self._ensure_engine_with_progress(
+                                skip_system=True,
+                                on_ready=lambda e: self._run_batch(failed_files, outdir, eng=e),
+                            )
+                        return
+                    self._set_converting(False)
+
+                self._engine_thread(validate, on_done=on_validated)
                 return
         else:
             err = payload
