@@ -65,13 +65,17 @@ def collect_inputs(paths_in: list[str], recursive: bool = False) -> list[str]:
 
 
 def _env_for_profile(profile_dir: str) -> dict:
-    """soffice rejects paths with spaces in -env:UserInstallation on Windows; use a short path."""
+    """Environment for headless soffice runs.
+
+    On POSIX, redirect HOME so LibreOffice cannot touch the real user profile.
+    On Windows we deliberately do NOT override anything (HOME/TMP/TEMP tweaks
+    are a known source of LibreOffice startup failures there); isolation comes
+    from -env:UserInstallation alone.
+    """
     env = os.environ.copy()
-    env["SAL_USE_VCLPLUGIN"] = "svp"  # headless rendering backend on Linux
-    env["HOME"] = profile_dir  # keep LibreOffice from touching the real user profile
-    if sys.platform.startswith("win"):
-        env["TMP"] = profile_dir
-        env["TEMP"] = profile_dir
+    if not sys.platform.startswith("win"):
+        env["SAL_USE_VCLPLUGIN"] = "svp"  # headless rendering backend on Linux
+        env["HOME"] = profile_dir
     return env
 
 

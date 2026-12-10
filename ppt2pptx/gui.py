@@ -123,7 +123,7 @@ class App(tk.Tk):
 
         self._engine_thread(engine.get_engine, on_done=on_done)
 
-    def _ensure_engine_with_progress(self, on_ready):
+    def _ensure_engine_with_progress(self, on_ready, skip_system: bool = False):
         """Provision the engine, showing a progress window, then call on_ready(engine)."""
         dlg = tk.Toplevel(self)
         dlg.title("Preparing conversion engine")
@@ -147,7 +147,7 @@ class App(tk.Tk):
             self.queue.put(("engine_progress", (bar, lbl, dlg), (stage, done, total, detail)))
 
         def target():
-            return engine.ensure_engine(progress_cb=progress_cb, cancel_event=self.cancel_event)
+            return engine.ensure_engine(progress_cb=progress_cb, cancel_event=self.cancel_event, skip_system=skip_system)
 
         def on_done(status, payload):
             dlg.grab_release()
@@ -227,14 +227,16 @@ class App(tk.Tk):
         if not outdir:
             messagebox.showwarning("Output folder", "Choose an output folder.")
             return
+        self._run_batch(files, outdir)
 
+    def _run_batch(self, files: list[str], outdir: str, eng: engine.Engine | None = None):
         self._set_converting(True)
         self.cancel_event.clear()
-        self.progress.configure(mode="determinate", value=0)
+        self.progress.configure(mode="determinate", maximum=len(files), value=0)
         self._log("=" * 60)
         self._log(f"Converting {len(files)} file(s) → {outdir}")
 
-        def start(eng):
+        def begin(eng: engine.Engine):
             def progress_cb(info):
                 self.queue.put(("convert_progress", None, info))
 
@@ -250,34 +252,53 @@ class App(tk.Tk):
                 )
 
             def on_done(status, payload):
-                if status == "ok":
-                    results = payload
-                    ok = sum(1 for r in results if r["status"] == "done")
-                    fail = sum(1 for r in results if r["status"] == "failed")
-                    skipped = sum(1 for r in results if r["status"] == "skipped")
-                    self.progress.configure(value=self.progress["maximum"])
-                    summary = f"Finished: {ok} converted, {fail} failed, {skipped} skipped."
-                    self._log(summary)
-                    self._set_status(summary)
-                else:
-                    err = payload
-                    if isinstance(err, converter.Cancelled):
-                        self._log("Cancelled by user.")
-                        self._set_status("Cancelled.")
-                    else:
-                        self._log(f"Conversion error: {err}")
-                        self._set_status("Conversion failed.")
-                        messagebox.showerror("Conversion failed", str(err))
-                self._set_converting(False)
+                self._batch_done(eng, files, outdir, status, payload)
 
             self._engine_thread(target, on_done=on_done)
 
-        self.progress.configure(maximum=len(files))
-        eng = engine.get_engine()
+        if eng is None:
+            eng = engine.get_engine()
         if eng:
-            start(eng)
+            begin(eng)
         else:
-            self._ensure_engine_with_progress(on_ready=start)
+            self._ensure_engine_with_progress(on_ready=begin)
+
+    def _batch_done(self, eng: engine.Engine, files: list[str], outdir: str, status, payload):
+        if status == "ok":
+            results = payload
+            failed_files = [r["file"] for r in results if r["status"] == "failed"]
+            ok = sum(1 for r in results if r["status"] == "done")
+            skipped = sum(1 for r in results if r["status"] == "skipped")
+            self.progress.configure(value=self.progress["maximum"])
+            summary = f"Finished: {ok} converted, {len(failed_files)} failed, {skipped} skipped."
+            self._log(summary)
+            self._set_status(summary)
+
+            # A broken system LibreOffice is the most common cause of total
+            # failure; offer the self-contained portable engine as a way out.
+            if failed_files and eng.source == "system":
+                self._set_converting(False)
+                if messagebox.askyesno(
+                    "Retry with built-in engine",
+                    f"{len(failed_files)} file(s) failed while using your installed LibreOffice,\n"
+                    "which may be broken or incomplete.\n\n"
+                    "Download the built-in portable engine (~200-330 MB, one-time) and retry?",
+                ):
+                    self._ensure_engine_with_progress(
+                        skip_system=True,
+                        on_ready=lambda e: self._run_batch(failed_files, outdir, eng=e),
+                    )
+                return
+        else:
+            err = payload
+            if isinstance(err, converter.Cancelled):
+                self._log("Cancelled by user.")
+                self._set_status("Cancelled.")
+            else:
+                self._log(f"Conversion error: {err}")
+                self._set_status("Conversion failed.")
+                messagebox.showerror("Conversion failed", str(err))
+        self._set_converting(False)
 
     def _cancel(self):
         if self.converting:
@@ -340,7 +361,7 @@ class App(tk.Tk):
             engine.reset_engine()
 
         def on_done(status, payload):
-            self._ensure_engine_with_progress(on_ready=on_ready)
+            self._ensure_engine_with_progress(on_ready=on_ready, skip_system=True)
 
         self._engine_thread(target, on_done=on_done)
 

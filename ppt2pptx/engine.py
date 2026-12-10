@@ -59,6 +59,24 @@ class Engine:
             return "?"
 
 
+def _smoke_test(soffice_path: str) -> bool:
+    """Check that an engine binary actually starts.
+
+    Catches broken or partially-uninstalled system LibreOffice installs that
+    fail at startup (e.g. 'bootstrap.ini is corrupt' on Windows).
+    """
+    try:
+        out = subprocess.run(
+            [soffice_path, "--version"],
+            capture_output=True,
+            timeout=180,
+            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+        )
+        return out.returncode == 0
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # discovery
 # ---------------------------------------------------------------------------
@@ -106,17 +124,22 @@ def _write_marker(soffice_path: str) -> None:
         f.write(soffice_path)
 
 
-def get_engine() -> Engine | None:
-    """Return an engine without any downloading, or None."""
+def get_engine(skip_system: bool = False) -> Engine | None:
+    """Return an engine without any downloading, or None.
+
+    A system LibreOffice is only accepted if it passes a startup smoke test;
+    broken or leftover installs are ignored so the portable engine gets used.
+    """
     override = os.environ.get("PPT2PPTX_SOFFICE")
     if override and os.path.exists(override):
         return Engine(override, "override")
     app = find_app_engine()
     if app:
         return Engine(app, "app")
-    syslo = find_system_soffice()
-    if syslo:
-        return Engine(syslo, "system")
+    if not skip_system:
+        syslo = find_system_soffice()
+        if syslo and _smoke_test(syslo):
+            return Engine(syslo, "system")
     return None
 
 
@@ -124,9 +147,9 @@ def get_engine() -> Engine | None:
 # provisioning (first-run download)
 # ---------------------------------------------------------------------------
 
-def ensure_engine(progress_cb=None, cancel_event=None) -> Engine:
+def ensure_engine(progress_cb=None, cancel_event=None, skip_system: bool = False) -> Engine:
     """Get a usable engine, downloading and unpacking one if needed."""
-    eng = get_engine()
+    eng = get_engine(skip_system=skip_system)
     if eng:
         return eng
     if sys.platform.startswith("win"):
@@ -135,6 +158,8 @@ def ensure_engine(progress_cb=None, cancel_event=None) -> Engine:
         soffice = _provision_darwin(progress_cb, cancel_event)
     else:
         soffice = _provision_linux(progress_cb, cancel_event)
+    if not _smoke_test(soffice):
+        raise EngineError("The engine was unpacked but failed its startup check.")
     _write_marker(soffice)
     return Engine(soffice, "app")
 

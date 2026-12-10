@@ -103,3 +103,12 @@ needs to be installed on the target machine.
 Conversion quality for .ppt → .pptx is very good overall; complex legacy effects
 (old WordArt, exotic animations) can occasionally render slightly differently —
 inherent to any converter, including PowerPoint's own.
+
+## Troubleshooting
+
+**Windows: "The configuration file … bootstrap.ini is corrupt"**
+This comes from a broken or partially-uninstalled *system* LibreOffice, not from
+ppt2pptx. The app smoke-tests any system LibreOffice at startup and skips it if
+it fails; if a conversion still fails on the system engine, ppt2pptx offers to
+download its own portable engine and retries automatically. You can also force
+it via Tools → *Download / update engine*.
