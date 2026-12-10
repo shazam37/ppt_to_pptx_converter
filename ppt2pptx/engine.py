@@ -1,0 +1,344 @@
+"""Locate or provision a LibreOffice runtime used as the conversion engine.
+
+Priority order:
+1. PPT2PPTX_SOFFICE environment variable (explicit user override).
+2. A previously provisioned engine under the app data dir.
+3. A system-installed LibreOffice (fast path: nothing to download).
+4. Auto-download + extraction of a portable runtime into the app data dir:
+   - Linux:  official LibreOffice AppImage, pre-extracted with --appimage-extract
+             (so libfuse2 is not required).
+   - Windows: official LibreOffice Portable (.paf.exe), silently unpacked with /S.
+
+After the one-time download everything works fully offline.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from . import downloader, paths
+
+# Pinned, known-good engine versions (tried in order; first available mirror wins).
+WIN_PORTABLE_VERSIONS = ["26.2.4", "26.2.1", "25.2.3"]
+MAC_DMG_VERSIONS = ["26.8.3", "26.8.2", "26.2.7", "25.8.5"]
+
+LINUX_APPIMAGE_URL = "https://appimages.libreitalia.org/LibreOffice-latest.basic-x86_64.AppImage"
+WIN_PORTABLE_URL_TPL = (
+    "https://download.documentfoundation.org/libreoffice/portable/{v}/"
+    "LibreOfficePortable_{v}_MultilingualStandard.paf.exe"
+)
+MAC_DMG_URL_TPL = (
+    "https://download.documentfoundation.org/libreoffice/stable/{v}/mac/{arch}/"
+    "LibreOffice_{v}_MacOS_{arch}.dmg"
+)
+
+INSTALL_TIMEOUT = 60 * 20  # 20 min for unpacking
+
+
+class EngineError(Exception):
+    pass
+
+
+class Engine:
+    def __init__(self, soffice_path: str, source: str):
+        self.soffice_path = soffice_path
+        self.source = source  # "override" | "app" | "system"
+
+    def version(self) -> str:
+        try:
+            out = subprocess.run(
+                [self.soffice_path, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            return (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else "?"
+        except Exception:
+            return "?"
+
+
+# ---------------------------------------------------------------------------
+# discovery
+# ---------------------------------------------------------------------------
+
+def _marker_path() -> str:
+    return os.path.join(paths.engine_dir(), "soffice.txt")
+
+
+def find_system_soffice() -> str | None:
+    exe = "soffice.exe" if sys.platform.startswith("win") else "soffice"
+    found = shutil.which(exe)
+    if found:
+        return found
+    # Common install locations not always on PATH.
+    if sys.platform.startswith("win"):
+        import glob as _g
+
+        for pat in (
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        ):
+            hits = _g.glob(pat)
+            if hits:
+                return hits[0]
+    elif sys.platform == "darwin":
+        p = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def find_app_engine() -> str | None:
+    marker = _marker_path()
+    if os.path.exists(marker):
+        with open(marker, encoding="utf-8") as f:
+            p = f.read().strip()
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def _write_marker(soffice_path: str) -> None:
+    os.makedirs(paths.engine_dir(), exist_ok=True)
+    with open(_marker_path(), "w", encoding="utf-8") as f:
+        f.write(soffice_path)
+
+
+def get_engine() -> Engine | None:
+    """Return an engine without any downloading, or None."""
+    override = os.environ.get("PPT2PPTX_SOFFICE")
+    if override and os.path.exists(override):
+        return Engine(override, "override")
+    app = find_app_engine()
+    if app:
+        return Engine(app, "app")
+    syslo = find_system_soffice()
+    if syslo:
+        return Engine(syslo, "system")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# provisioning (first-run download)
+# ---------------------------------------------------------------------------
+
+def ensure_engine(progress_cb=None, cancel_event=None) -> Engine:
+    """Get a usable engine, downloading and unpacking one if needed."""
+    eng = get_engine()
+    if eng:
+        return eng
+    if sys.platform.startswith("win"):
+        soffice = _provision_windows(progress_cb, cancel_event)
+    elif sys.platform == "darwin":
+        soffice = _provision_darwin(progress_cb, cancel_event)
+    else:
+        soffice = _provision_linux(progress_cb, cancel_event)
+    _write_marker(soffice)
+    return Engine(soffice, "app")
+
+
+def reset_engine() -> None:
+    """Delete the app-provisioned engine (e.g. to force a re-download/update)."""
+    if os.environ.get("PPT2PPTX_SOFFICE"):
+        return
+    ed = paths.engine_dir()
+    if os.path.exists(ed):
+        shutil.rmtree(ed, ignore_errors=True)
+
+
+def _report(progress_cb, stage: str, done: float, total: float, detail: str = "") -> None:
+    if progress_cb:
+        try:
+            progress_cb(stage, done, total, detail)
+        except Exception:
+            pass
+
+
+def _cancelled(cancel_event) -> bool:
+    return bool(cancel_event is not None and cancel_event.is_set())
+
+
+# -- Linux ------------------------------------------------------------------
+
+def _provision_linux(progress_cb=None, cancel_event=None) -> str:
+    ed = paths.engine_dir()
+    os.makedirs(ed, exist_ok=True)
+
+    _report(progress_cb, "download", 0.0, 0.0, "Downloading LibreOffice AppImage (~287 MB)…")
+    appimage = os.path.join(paths.temp_dir(), os.path.basename(LINUX_APPIMAGE_URL))
+    downloader.download(
+        LINUX_APPIMAGE_URL,
+        appimage,
+        progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
+        cancel_event=cancel_event,
+    )
+    if _cancelled(cancel_event):
+        raise downloader.DownloadCancelled()
+
+    if os.access(appimage, os.X_OK) is False:
+        os.chmod(appimage, 0o755)
+
+    _report(progress_cb, "extract", 0.0, 1.0, "Unpacking engine…")
+    extract_dir = os.path.join(ed, "lo")
+    if os.path.exists(extract_dir):
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    os.makedirs(extract_dir, exist_ok=True)
+    subprocess.run(
+        [appimage, "--appimage-extract"],
+        cwd=extract_dir,
+        check=True,
+        timeout=INSTALL_TIMEOUT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    os.remove(appimage)  # keep only the extracted tree
+
+    # The extracted tree is <extract_dir>/squashfs-root/...
+    soffice = _find_first(
+        extract_dir,
+        ["opt/libreoffice*/program/soffice", "usr/lib/libreoffice/program/soffice", "usr/bin/soffice"],
+    )
+    if not soffice:
+        raise EngineError("Extracted AppImage does not contain a soffice launcher.")
+    if not os.access(soffice, os.X_OK):
+        os.chmod(soffice, 0o755)
+    return soffice
+
+
+# -- Windows ----------------------------------------------------------------
+
+def _provision_darwin(progress_cb=None, cancel_event=None) -> str:
+    """macOS: download the official LibreOffice .dmg, mount read-only and copy
+    LibreOffice.app into the app data folder (no installation)."""
+    import platform as _platform
+
+    ed = paths.engine_dir()
+    os.makedirs(ed, exist_ok=True)
+
+    arch = "aarch64" if _platform.machine() in ("arm64", "aarch64") else "x86_64"
+    dmg_path = None
+    for v in MAC_DMG_VERSIONS:
+        url = MAC_DMG_URL_TPL.format(v=v, arch=arch)
+        if downloader.probe(url) is None:
+            continue
+        _report(progress_cb, "download", 0.0, 0.0, f"Downloading LibreOffice {v} (~330 MB)…")
+        dmg_path = os.path.join(paths.temp_dir(), os.path.basename(url))
+        try:
+            downloader.download(
+                url,
+                dmg_path,
+                progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
+                cancel_event=cancel_event,
+            )
+            break
+        except downloader.DownloadCancelled:
+            raise
+        except Exception:
+            dmg_path = None
+            continue
+    if not dmg_path:
+        raise EngineError("Could not download the LibreOffice disk image from any mirror.")
+    if _cancelled(cancel_event):
+        raise downloader.DownloadCancelled()
+
+    _report(progress_cb, "extract", 0.0, 0.0, "Copying LibreOffice.app…")
+    app_dst = os.path.join(ed, "LibreOffice.app")
+    if os.path.exists(app_dst):
+        shutil.rmtree(app_dst, ignore_errors=True)
+    mount = paths.short_tempdir("lo-dmg-")
+    try:
+        subprocess.run(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmg_path],
+            check=True,
+            timeout=600,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        app_src = _find_first(mount, ["*.app"])
+        if not app_src:
+            raise EngineError("LibreOffice.app was not found inside the disk image.")
+        shutil.copytree(app_src, app_dst, symlinks=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", mount, "-force"], capture_output=True, timeout=120)
+        shutil.rmtree(mount, ignore_errors=True)
+        try:
+            os.remove(dmg_path)
+        except OSError:
+            pass
+
+    soffice = os.path.join(app_dst, "Contents", "MacOS", "soffice")
+    if not os.path.exists(soffice):
+        raise EngineError("Copied LibreOffice.app does not contain a soffice launcher.")
+    return soffice
+
+
+def _provision_windows(progress_cb=None, cancel_event=None) -> str:
+    ed = paths.engine_dir()
+    stage = os.path.join(ed, "stage")
+    os.makedirs(stage, exist_ok=True)
+
+    paf_path = None
+    for v in WIN_PORTABLE_VERSIONS:
+        url = WIN_PORTABLE_URL_TPL.format(v=v)
+        if downloader.probe(url) is None:
+            continue
+        _report(progress_cb, "download", 0.0, 0.0, f"Downloading LibreOffice Portable {v} (~214 MB)…")
+        paf_path = os.path.join(paths.temp_dir(), os.path.basename(url))
+        try:
+            downloader.download(
+                url,
+                paf_path,
+                progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
+                cancel_event=cancel_event,
+            )
+            break
+        except downloader.DownloadCancelled:
+            raise
+        except Exception:
+            paf_path = None
+            continue
+    if not paf_path:
+        raise EngineError("Could not download LibreOffice Portable from any mirror.")
+    if _cancelled(cancel_event):
+        raise downloader.DownloadCancelled()
+
+    _report(progress_cb, "extract", 0.0, 1.0, "Unpacking engine…")
+    subprocess.run(
+        [paf_path, "/S", f"/DESTINATION={stage}"],
+        timeout=INSTALL_TIMEOUT,
+        check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+    )
+    os.remove(paf_path)
+
+    # The installer appends its own folder name to /DESTINATION, so search.
+    deadline = time.time() + 120
+    soffice = None
+    while time.time() < deadline:
+        soffice = _find_first(stage, ["soffice.exe"])
+        if soffice:
+            break
+        if _cancelled(cancel_event):
+            raise downloader.DownloadCancelled()
+        time.sleep(2)
+    if not soffice:
+        raise EngineError("LibreOffice Portable was unpacked but soffice.exe was not found.")
+    return soffice
+
+
+def _find_first(root: str, rel_candidates: list[str]) -> str | None:
+    import glob as _glob
+
+    for rel in rel_candidates:
+        for p in sorted(_glob.glob(os.path.join(root, rel))):
+            if os.path.exists(p):
+                return p
+    # Fallback: recursive search for the file name.
+    for rel in rel_candidates:
+        name = os.path.basename(rel)
+        for dirpath, _dirs, files in os.walk(root):
+            if name in files:
+                return os.path.join(dirpath, name)
+    return None
