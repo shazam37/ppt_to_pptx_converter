@@ -3,9 +3,14 @@
 #   Linux:   pyinstaller ppt2pptx.spec
 #   Windows: pyinstaller ppt2pptx.spec
 
-from PyInstaller.utils.hooks import collect_submodules
+import os
+import sys
 
-import ppt2pptx
+# The bare `pyinstaller` command does not put the spec directory on sys.path,
+# but the spec imports the ppt2pptx package below.
+sys.path.insert(0, os.path.abspath(SPECPATH))
+
+from PyInstaller.utils.hooks import collect_submodules
 
 hidden = collect_submodules("ppt2pptx")
 
