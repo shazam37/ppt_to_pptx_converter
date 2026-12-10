@@ -395,17 +395,21 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
 
 
 def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event=None) -> None:
-    """Run the PortableApps (NSIS) installer silently with live progress.
+    """Run the PortableApps (NSIS) installer and wait for it to finish.
 
-    NSIS expects the silent flag as the LAST argument. While the installer
-    runs we watch the destination folder so the user sees MB extracted and
-    elapsed time, and we abort with a clear error if nothing progresses.
+    With /S the installer runs in 'auto' mode: a window may appear and
+    auto-advance, and during solid-LZMA decompression the destination folder
+    can legitimately receive no writes for minutes. So we never kill it for
+    stalling — we only show progress (with a hint if writes pause) and abort
+    on the hard timeout or a non-zero exit.
     """
     flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     proc = subprocess.Popen([paf_path, f"/DESTINATION={stage}", "/S"], creationflags=flags)
     known = os.path.join(stage, "LibreOfficePortable", "App", "LibreOffice", "program", "soffice.exe")
     start = time.time()
-    samples: list[tuple[float, int]] = []
+    last_size = -1
+    last_growth = start
+    hinted = False
     ticks = 0
     while True:
         time.sleep(2)
@@ -418,31 +422,30 @@ def _run_paf_installer(paf_path: str, stage: str, progress_cb=None, cancel_event
         ticks += 1
         if ticks % 5 == 0:  # every ~10 s
             size = _dir_size(stage)
-            elapsed = int(time.time() - start)
+            if size > last_size:
+                last_size = size
+                last_growth = time.time()
+                hinted = False
+            now = time.time()
+            elapsed = int(now - start)
             mins, secs = divmod(elapsed, 60)
-            _report(
-                progress_cb,
-                "extract",
-                size,
-                1.6 * (1 << 30),
-                f"Installing engine… {size // (1 << 20)} MB extracted ({mins}m {secs:02d}s elapsed)",
-            )
-            samples.append((time.time(), size))
-            if len(samples) >= 4:
-                t0, s0 = samples[-4]
-                if size == s0:
-                    proc.kill()
-                    raise EngineError(
-                        "The engine installer made no progress for over 30 seconds. "
-                        "This is usually antivirus interference. "
-                        "Use Tools → Remove downloaded engine and try again "
-                        "(optionally pausing the antivirus during the unpack)."
-                    )
+            detail = f"Installing engine… {size // (1 << 20)} MB extracted ({mins}m {secs:02d}s elapsed)"
+            if now - last_growth > 60:
+                detail += " — if a setup window is open, please complete it"
+                hinted = True
+            _report(progress_cb, "extract", size, 1.6 * (1 << 30), detail)
         if time.time() - start > 45 * 60:
             proc.kill()
-            raise EngineError("Engine installation timed out after 45 minutes.")
+            raise EngineError(
+                "The engine installer did not finish within 45 minutes. "
+                "If a setup window was open, it may not have been completed — "
+                "use Tools → Remove downloaded engine and try again."
+            )
     if proc.returncode != 0:
-        raise EngineError(f"The engine installer exited with code {proc.returncode}.")
+        raise EngineError(
+            f"The engine installer was closed before finishing (code {proc.returncode}). "
+            "Use Tools → Remove downloaded engine and try again."
+        )
 
 
 def _dir_size(root: str) -> int:
