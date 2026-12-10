@@ -14,7 +14,7 @@ Batch-convert legacy PowerPoint **.ppt** files to modern **.pptx** — on **Linu
 ## Downloading a ready-made executable
 
 Every push to `main` builds executables via GitHub Actions (Windows, Linux,
-macOS Apple Silicon, macOS Intel). Grab them from:
+macOS Apple Silicon). Grab them from:
 
 * **Releases** (recommended): the [Releases page](https://github.com/shazam37/ppt_to_pptx_converter/releases)
   — built automatically when a `v*` tag is pushed.
@@ -26,7 +26,6 @@ macOS Apple Silicon, macOS Intel). Grab them from:
 | `ppt2pptx-windows.exe` | Windows 10/11 x64 |
 | `ppt2pptx-linux` | Linux x64 (build host: Ubuntu 22.04 for wide glibc compat) |
 | `ppt2pptx-macos-applesilicon` | macOS 11+ on M1/M2/M3/M4 |
-| `ppt2pptx-macos-intel` | macOS Intel |
 
 Linux/macOS: after downloading, `chmod +x ppt2pptx-*` before running.
 macOS Gatekeeper may block an unsigned binary the first time — allow it in

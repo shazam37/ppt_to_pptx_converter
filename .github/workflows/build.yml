@@ -25,9 +25,6 @@ jobs:
           - os: macos-15
             name: macos-applesilicon
             asset: ppt2pptx-macos-applesilicon
-          - os: macos-13
-            name: macos-intel
-            asset: ppt2pptx-macos-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
