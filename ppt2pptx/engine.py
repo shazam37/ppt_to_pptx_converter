@@ -105,9 +105,12 @@ def _engine_complete(soffice_path: str) -> bool:
     if sys.platform.startswith("win"):
         return False
     # POSIX wrapper scripts (a plain shell script, not a symlink) keep their
-    # program dir elsewhere — probe the standard install locations.
+    # program dir elsewhere — probe standard install locations, but only
+    # accept a dir that actually contains a launcher with the same name
+    # (so an unrelated system install can't vouch for an arbitrary tree).
     import glob as _g
 
+    launcher = os.path.basename(soffice_path)
     patterns = [
         "/usr/lib/libreoffice/program",
         "/usr/lib64/libreoffice/program",
@@ -116,7 +119,7 @@ def _engine_complete(soffice_path: str) -> bool:
     ]
     for pat in patterns:
         for d in sorted(_g.glob(pat)):
-            if _prog_dir_complete(d):
+            if _prog_dir_complete(d) and os.path.exists(os.path.join(d, launcher)):
                 return True
     return False
 
