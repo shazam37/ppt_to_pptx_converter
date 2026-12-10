@@ -41,9 +41,14 @@ reliably. LibreOffice Impress does it well, and it can run **portably**:
   pre-extracted by ppt2pptx (so `libfuse2` is *not* required).
 * **Windows:** the official **LibreOffice Portable** build from
   `download.documentfoundation.org` is downloaded once and silently unpacked.
+  Several mirrors are tried in turn and a mirror that is too slow or stalls is
+  skipped automatically; interrupted downloads resume where they left off.
 * **macOS:** the official LibreOffice **.dmg** is downloaded once, mounted
   read-only, and `LibreOffice.app` is copied into the app data folder —
   no installation.
+* **Validation:** before any engine is trusted (system or downloaded), it must
+  pass a real conversion of a tiny embedded test document — a broken system
+  LibreOffice is detected before you ever see a conversion error.
 
 ppt2pptx keeps its private copy under its data folder and invokes it headless with an
 isolated user profile, so it never touches or conflicts with an installed LibreOffice /

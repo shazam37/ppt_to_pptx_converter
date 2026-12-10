@@ -20,19 +20,24 @@ import time
 
 from . import downloader, paths
 
-# Pinned, known-good engine versions (tried in order; first available mirror wins).
+# Pinned, known-good engine versions (tried in order; first available wins).
 WIN_PORTABLE_VERSIONS = ["26.2.4", "26.2.1", "25.2.3"]
 MAC_DMG_VERSIONS = ["26.8.3", "26.8.2", "26.2.7", "25.8.5"]
 
-LINUX_APPIMAGE_URL = "https://appimages.libreitalia.org/LibreOffice-latest.basic-x86_64.AppImage"
-WIN_PORTABLE_URL_TPL = (
-    "https://download.documentfoundation.org/libreoffice/portable/{v}/"
-    "LibreOfficePortable_{v}_MultilingualStandard.paf.exe"
-)
-MAC_DMG_URL_TPL = (
-    "https://download.documentfoundation.org/libreoffice/stable/{v}/mac/{arch}/"
-    "LibreOffice_{v}_MacOS_{arch}.dmg"
-)
+LINUX_APPIMAGE_URLS = [
+    "https://appimages.libreitalia.org/LibreOffice-latest.basic-x86_64.AppImage",
+    "https://libreoffice.soluzioniopen.com/LibreOffice-latest.basic-x86_64.AppImage",
+]
+# TDF redirects geo-nearest; the others are large, well-maintained mirrors.
+TDF_MIRRORS = [
+    "https://download.documentfoundation.org",
+    "https://ftp.osuosl.org/pub/tdf",
+    "https://mirrors.aliyun.com",
+    "https://mirror.kumi.systems/tdf",
+    "https://mirrors.ravidwivedi.in/tdf",
+]
+WIN_PORTABLE_PATH = "libreoffice/portable/{v}/LibreOfficePortable_{v}_MultilingualStandard.paf.exe"
+MAC_DMG_PATH = "libreoffice/stable/{v}/mac/{arch}/LibreOffice_{v}_MacOS_{arch}.dmg"
 
 INSTALL_TIMEOUT = 60 * 20  # 20 min for unpacking
 
@@ -60,21 +65,59 @@ class Engine:
 
 
 def _smoke_test(soffice_path: str) -> bool:
-    """Check that an engine binary actually starts.
+    """Check that an engine binary actually converts.
 
-    Catches broken or partially-uninstalled system LibreOffice installs that
-    fail at startup (e.g. 'bootstrap.ini is corrupt' on Windows).
+    Runs a real conversion of a tiny embedded flat-XML presentation. A plain
+    '--version' check is not enough: broken or partially-uninstalled system
+    LibreOffice installs can print a version but fail on every conversion
+    (e.g. 'bootstrap.ini is corrupt' on Windows).
     """
+    import base64
+
+    key = os.path.normcase(os.path.abspath(soffice_path))
+    if key in _validation_cache:
+        return _validation_cache[key]
+    ok = False
+    tmp = None
     try:
-        out = subprocess.run(
-            [soffice_path, "--version"],
+        from . import enginetest, paths
+
+        tmp = paths.short_tempdir("engtest-")
+        doc = os.path.join(tmp, "engine_check.fodp")
+        with open(doc, "wb") as f:
+            f.write(base64.b64decode(enginetest.PPT_BASE64))
+        out = os.path.join(tmp, "out")
+        cmd = [
+            soffice_path,
+            "--headless",
+            "--invisible",
+            "--norestore",
+            "--nolockcheck",
+            "--nologo",
+            "--nodefault",
+            "--convert-to",
+            "pptx",
+            "--outdir",
+            out,
+            doc,
+        ]
+        r = subprocess.run(
+            cmd,
             capture_output=True,
-            timeout=180,
+            timeout=240,
             creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
         )
-        return out.returncode == 0
+        ok = r.returncode == 0 and os.path.exists(os.path.join(out, "engine_check.pptx"))
     except Exception:
-        return False
+        ok = False
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    _validation_cache[key] = ok
+    return ok
+
+
+_validation_cache: dict[str, bool] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -127,8 +170,9 @@ def _write_marker(soffice_path: str) -> None:
 def get_engine(skip_system: bool = False) -> Engine | None:
     """Return an engine without any downloading, or None.
 
-    A system LibreOffice is only accepted if it passes a startup smoke test;
-    broken or leftover installs are ignored so the portable engine gets used.
+    A system LibreOffice is only accepted if it passes a real-conversion
+    check; broken or leftover installs are ignored so the portable engine
+    gets downloaded instead.
     """
     override = os.environ.get("PPT2PPTX_SOFFICE")
     if override and os.path.exists(override):
@@ -185,6 +229,19 @@ def _cancelled(cancel_event) -> bool:
     return bool(cancel_event is not None and cancel_event.is_set())
 
 
+def _download_engine(urls: list[str], dest_path: str, progress_cb=None, cancel_event=None) -> None:
+    """Download from the first usable mirror; switch mirrors when slow/stalled."""
+    from urllib.parse import urlparse
+
+    def progress(d, t):
+        _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…")
+
+    def on_mirror(_i, url):
+        _report(progress_cb, "download", 0, 0, f"Downloading LibreOffice engine ({urlparse(url).netloc})…")
+
+    downloader.download_any(urls, dest_path, progress_cb=progress, cancel_event=cancel_event, on_mirror=on_mirror)
+
+
 # -- Linux ------------------------------------------------------------------
 
 def _provision_linux(progress_cb=None, cancel_event=None) -> str:
@@ -192,13 +249,8 @@ def _provision_linux(progress_cb=None, cancel_event=None) -> str:
     os.makedirs(ed, exist_ok=True)
 
     _report(progress_cb, "download", 0.0, 0.0, "Downloading LibreOffice AppImage (~287 MB)…")
-    appimage = os.path.join(paths.temp_dir(), os.path.basename(LINUX_APPIMAGE_URL))
-    downloader.download(
-        LINUX_APPIMAGE_URL,
-        appimage,
-        progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
-        cancel_event=cancel_event,
-    )
+    appimage = os.path.join(paths.temp_dir(), os.path.basename(LINUX_APPIMAGE_URLS[0]))
+    _download_engine(LINUX_APPIMAGE_URLS, appimage, progress_cb, cancel_event)
     if _cancelled(cancel_event):
         raise downloader.DownloadCancelled()
 
@@ -245,18 +297,13 @@ def _provision_darwin(progress_cb=None, cancel_event=None) -> str:
     arch = "aarch64" if _platform.machine() in ("arm64", "aarch64") else "x86_64"
     dmg_path = None
     for v in MAC_DMG_VERSIONS:
-        url = MAC_DMG_URL_TPL.format(v=v, arch=arch)
-        if downloader.probe(url) is None:
+        urls = [f"{base}/{MAC_DMG_PATH.format(v=v, arch=arch)}" for base in TDF_MIRRORS]
+        if all(downloader.probe(u) is None for u in urls[:2]):
             continue
         _report(progress_cb, "download", 0.0, 0.0, f"Downloading LibreOffice {v} (~330 MB)…")
-        dmg_path = os.path.join(paths.temp_dir(), os.path.basename(url))
+        dmg_path = os.path.join(paths.temp_dir(), os.path.basename(urls[0]))
         try:
-            downloader.download(
-                url,
-                dmg_path,
-                progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
-                cancel_event=cancel_event,
-            )
+            _download_engine(urls, dmg_path, progress_cb, cancel_event)
             break
         except downloader.DownloadCancelled:
             raise
@@ -306,18 +353,13 @@ def _provision_windows(progress_cb=None, cancel_event=None) -> str:
 
     paf_path = None
     for v in WIN_PORTABLE_VERSIONS:
-        url = WIN_PORTABLE_URL_TPL.format(v=v)
-        if downloader.probe(url) is None:
+        urls = [f"{base}/{WIN_PORTABLE_PATH.format(v=v)}" for base in TDF_MIRRORS]
+        if all(downloader.probe(u) is None for u in urls[:2]):
             continue
         _report(progress_cb, "download", 0.0, 0.0, f"Downloading LibreOffice Portable {v} (~214 MB)…")
-        paf_path = os.path.join(paths.temp_dir(), os.path.basename(url))
+        paf_path = os.path.join(paths.temp_dir(), os.path.basename(urls[0]))
         try:
-            downloader.download(
-                url,
-                paf_path,
-                progress_cb=lambda d, t: _report(progress_cb, "download", d, t, "Downloading LibreOffice engine…"),
-                cancel_event=cancel_event,
-            )
+            _download_engine(urls, paf_path, progress_cb, cancel_event)
             break
         except downloader.DownloadCancelled:
             raise

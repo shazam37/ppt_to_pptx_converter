@@ -1,0 +1,15 @@
+"""A tiny flat-XML presentation embedded as base64, used to validate
+conversion engines by performing a real conversion."""
+
+PPT_BASE64 = (
+    "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPG9mZmljZTpkb2N1bWVudCB4bWxuczpvZmZpY2U9InVy"
+    "bjpvYXNpczpuYW1lczp0YzpvcGVuZG9jdW1lbnQ6eG1sbnM6b2ZmaWNlOjEuMCIgeG1sbnM6ZHJhdz0idXJuOm9hc2lzOm5h"
+    "bWVzOnRjOm9wZW5kb2N1bWVudDp4bWxuczpkcmF3aW5nOjEuMCIgeG1sbnM6dGV4dD0idXJuOm9hc2lzOm5hbWVzOnRjOm9w"
+    "ZW5kb2N1bWVudDp4bWxuczp0ZXh0OjEuMCIgeG1sbnM6c3ZnPSJ1cm46b2FzaXM6bmFtZXM6dGM6b3BlbmRvY3VtZW50Onht"
+    "bG5zOnN2Zy1jb21wYXRpYmxlOjEuMCIgb2ZmaWNlOnZlcnNpb249IjEuMiIgb2ZmaWNlOm1pbWV0eXBlPSJhcHBsaWNhdGlv"
+    "bi92bmQub2FzaXMub3BlbmRvY3VtZW50LnByZXNlbnRhdGlvbiI+CjxvZmZpY2U6Ym9keT48b2ZmaWNlOnByZXNlbnRhdGlv"
+    "bj4KPGRyYXc6cGFnZSBkcmF3Om5hbWU9ImNoZWNrIj48ZHJhdzpmcmFtZSBzdmc6d2lkdGg9IjEwY20iIHN2ZzpoZWlnaHQ9"
+    "IjJjbSIgc3ZnOng9IjFjbSIgc3ZnOnk9IjFjbSI+PGRyYXc6dGV4dGJveD48dGV4dDpwPmVuZ2luZSBjaGVjazwvdGV4dDpw"
+    "PjwvZHJhdzp0ZXh0Ym94PjwvZHJhdzpmcmFtZT48L2RyYXc6cGFnZT4KPC9vZmZpY2U6cHJlc2VudGF0aW9uPjwvb2ZmaWNl"
+    "OmJvZHk+PC9vZmZpY2U6ZG9jdW1lbnQ+"
+)

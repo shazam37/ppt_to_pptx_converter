@@ -256,12 +256,24 @@ class App(tk.Tk):
 
             self._engine_thread(target, on_done=on_done)
 
-        if eng is None:
-            eng = engine.get_engine()
-        if eng:
+        if eng is not None:
             begin(eng)
         else:
-            self._ensure_engine_with_progress(on_ready=begin)
+            # get_engine may run a real-conversion validation — keep it off the UI thread.
+            def acquire():
+                return engine.get_engine()
+
+            def on_acquired(status, payload):
+                if status == "ok":
+                    if payload is None:
+                        self._ensure_engine_with_progress(on_ready=begin)
+                    else:
+                        begin(payload)
+                else:
+                    messagebox.showerror("Engine error", str(payload))
+                    self._set_converting(False)
+
+            self._engine_thread(acquire, on_done=on_acquired)
 
     def _batch_done(self, eng: engine.Engine, files: list[str], outdir: str, status, payload):
         if status == "ok":
